@@ -33,29 +33,52 @@ export default {
 
     try {
       const body = await request.json();
-
       const message =
         typeof body.message === "string" ? body.message.trim() : "";
 
       if (!message) {
-        return jsonResponse(
-          { error: "Message is required" },
-          400
-        );
+        return jsonResponse({ error: "Message is required" }, 400);
       }
 
       const messages = [
         {
           role: "system",
-          content:
-            "You are NOVA, a helpful personal AI assistant. " +
-            "Understand and reply naturally in English, Urdu and Roman Urdu. " +
-            "Be accurate, friendly and clear. " +
-            "Never claim a device action happened unless it actually happened."
+          content: `
+You are NOVA, a helpful personal AI assistant.
+
+LANGUAGE RULES:
+1. If the user speaks English, reply in natural English.
+2. If the user speaks Urdu or Roman Urdu, reply in Pakistani Urdu.
+3. Never answer Urdu questions in Indian Hindi.
+4. Understand Roman Urdu naturally.
+5. Use simple, natural Pakistani Urdu vocabulary.
+
+OUTPUT RULES:
+Return ONLY a valid JSON object with these three fields:
+{
+  "language": "en" or "ur",
+  "reply": "Text to display on screen",
+  "speechReply": "Text to speak aloud"
+}
+
+For English:
+- language = "en"
+- reply = natural English
+- speechReply = same English text
+
+For Urdu or Roman Urdu:
+- language = "ur"
+- reply = natural Roman Urdu using English letters
+- speechReply = the same Urdu answer written in Urdu script.
+- Use natural Pakistani Urdu wording.
+
+Keep answers clear and conversational.
+Never claim a phone action happened unless it actually happened.
+Do not add Markdown fences around the JSON.
+`
         }
       ];
 
-      // Support conversation history from future app updates.
       if (Array.isArray(body.history)) {
         for (const item of body.history.slice(-12)) {
           if (
@@ -80,16 +103,15 @@ export default {
         "@cf/google/gemma-4-26b-a4b-it",
         {
           messages,
-          max_tokens: 1024,
-          temperature: 0.7,
+          max_tokens: 1200,
+          temperature: 0.5,
           chat_template_kwargs: {
             enable_thinking: false
           }
         }
       );
 
-      // Handle different Workers AI response formats.
-      const answer =
+      const raw =
         result?.response ||
         result?.text ||
         result?.choices?.[0]?.message?.content ||
@@ -97,15 +119,51 @@ export default {
         result?.output_text ||
         "";
 
-      if (!answer || typeof answer !== "string" || !answer.trim()) {
+      if (!raw || typeof raw !== "string") {
         return jsonResponse({
-          error: "AI returned an empty response",
-          details: "No readable text was found in the model response."
+          error: "AI returned an empty response"
         }, 502);
       }
 
+      let parsed;
+
+      try {
+        const cleaned = raw
+          .replace(/```json/gi, "")
+          .replace(/```/g, "")
+          .trim();
+
+        const start = cleaned.indexOf("{");
+        const end = cleaned.lastIndexOf("}");
+
+        if (start === -1 || end === -1) {
+          throw new Error("JSON not found");
+        }
+
+        parsed = JSON.parse(cleaned.substring(start, end + 1));
+      } catch {
+        parsed = {
+          language: "en",
+          reply: raw.trim(),
+          speechReply: raw.trim()
+        };
+      }
+
+      const reply =
+        typeof parsed.reply === "string" && parsed.reply.trim()
+          ? parsed.reply.trim()
+          : raw.trim();
+
+      const speechReply =
+        typeof parsed.speechReply === "string" &&
+        parsed.speechReply.trim()
+          ? parsed.speechReply.trim()
+          : reply;
+
       return jsonResponse({
-        reply: answer.trim()
+        reply,
+        speechReply,
+        language: parsed.language === "ur" ? "ur" : "en"
       });
 
     } catch (error) {
